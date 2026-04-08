@@ -1,0 +1,9 @@
+opencv-python
+ultralytics
+fastapi
+uvicorn
+python-socketio
+twilio
+langgraph
+langchain-core
+python-dotenv
