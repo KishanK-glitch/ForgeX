@@ -1,0 +1,994 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sentinel-X | ForgeX Threat Intelligence Dashboard</title>
+  <meta name="description" content="Real-time AI-powered threat detection dashboard for ForgeX Sentinel-X. Live YOLO object detection with LangGraph swarm triage." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+  <!-- Socket.IO client — must match version used by python-socketio on the server -->
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+
+  <style>
+    /* ===== DESIGN TOKENS ===== */
+    :root {
+      --bg-base:      #080c14;
+      --bg-panel:     #0d1422;
+      --bg-card:      #111b2e;
+      --border:       #1e2d4a;
+      --border-glow:  #1e4ed8;
+      --accent-blue:  #3b82f6;
+      --accent-cyan:  #06b6d4;
+      --accent-green: #22c55e;
+      --threat-red:   #ef4444;
+      --threat-amber: #f59e0b;
+      --text-primary: #e2e8f0;
+      --text-muted:   #64748b;
+      --text-dim:     #334155;
+      --mono:         'Share Tech Mono', monospace;
+      --sans:         'Inter', sans-serif;
+    }
+
+    /* ===== RESET ===== */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; background: var(--bg-base); color: var(--text-primary); font-family: var(--sans); overflow: hidden; }
+
+    /* ===== THREAT MODE — applied to <body> ===== */
+    body.threat-active {
+      animation: threat-pulse-bg 1.2s ease-in-out infinite;
+    }
+    @keyframes threat-pulse-bg {
+      0%, 100% { background-color: #080c14; }
+      50%       { background-color: #1a0505; }
+    }
+
+    /* ===== LAYOUT ===== */
+    .shell {
+      display: grid;
+      grid-template-rows: 52px 1fr;
+      grid-template-columns: 1fr 340px;
+      height: 100vh;
+      gap: 0;
+    }
+
+    /* ===== TOPBAR ===== */
+    .topbar {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 24px;
+      background: rgba(13, 20, 34, 0.95);
+      border-bottom: 1px solid var(--border);
+      backdrop-filter: blur(8px);
+      z-index: 10;
+    }
+    .topbar-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .topbar-logo {
+      width: 28px; height: 28px;
+      background: linear-gradient(135deg, #3b82f6, #06b6d4);
+      border-radius: 6px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 14px; font-weight: 700; color: #fff;
+    }
+    .topbar-title {
+      font-family: var(--mono);
+      font-size: 15px;
+      letter-spacing: 2px;
+      color: var(--text-primary);
+    }
+    .topbar-subtitle {
+      font-size: 10px;
+      color: var(--text-muted);
+      letter-spacing: 1.5px;
+      text-transform: uppercase;
+    }
+    .topbar-meta {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+    }
+    .status-pill {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 12px;
+      border-radius: 99px;
+      font-size: 11px;
+      font-family: var(--mono);
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      transition: all 0.3s;
+    }
+    .status-pill .dot {
+      width: 7px; height: 7px;
+      border-radius: 50%;
+      background: var(--text-dim);
+      transition: background 0.3s;
+    }
+    .status-pill.connected .dot      { background: var(--accent-green); box-shadow: 0 0 8px var(--accent-green); animation: blink 2s ease-in-out infinite; }
+    .status-pill.threat .dot         { background: var(--threat-red);   box-shadow: 0 0 12px var(--threat-red);  animation: blink 0.8s ease-in-out infinite; }
+    .status-pill.threat              { border-color: var(--threat-red);  color: var(--threat-red); }
+    .status-pill.connected           { border-color: var(--accent-green); color: var(--accent-green); }
+
+    @keyframes blink {
+      0%, 100% { opacity: 1; }
+      50%       { opacity: 0.3; }
+    }
+
+    #clock {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--text-muted);
+      letter-spacing: 1px;
+    }
+
+    /* ===== MAIN VIDEO PANEL ===== */
+    .video-panel {
+      position: relative;
+      background: #000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      border-right: 1px solid var(--border);
+    }
+
+    #video-feed {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+
+    /* The bbox canvas sits pixel-perfect over the video element */
+    #bbox-canvas {
+      position: absolute;
+      top: 0; left: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    /* Scanline overlay for cinematic effect */
+    .scanlines {
+      position: absolute;
+      inset: 0;
+      background: repeating-linear-gradient(
+        to bottom,
+        transparent,
+        transparent 2px,
+        rgba(0,0,0,0.04) 2px,
+        rgba(0,0,0,0.04) 4px
+      );
+      pointer-events: none;
+      z-index: 2;
+    }
+
+    /* Camera ID label */
+    .cam-label {
+      position: absolute;
+      top: 14px; left: 14px;
+      font-family: var(--mono);
+      font-size: 11px;
+      letter-spacing: 2px;
+      color: #fff;
+      background: rgba(0,0,0,0.6);
+      border: 1px solid rgba(255,255,255,0.1);
+      padding: 3px 10px;
+      border-radius: 4px;
+      z-index: 5;
+    }
+
+    /* REC indicator */
+    .rec-indicator {
+      position: absolute;
+      top: 14px; right: 14px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: #fff;
+      background: rgba(0,0,0,0.6);
+      border: 1px solid rgba(255,255,255,0.1);
+      padding: 3px 10px;
+      border-radius: 4px;
+      z-index: 5;
+    }
+    .rec-dot {
+      width: 7px; height: 7px;
+      border-radius: 50%;
+      background: var(--threat-red);
+      animation: blink 1s ease-in-out infinite;
+    }
+
+    /* ===== THREAT BANNER (overlaid on video) ===== */
+    #threat-banner {
+      position: absolute;
+      bottom: 0; left: 0; right: 0;
+      padding: 14px 20px;
+      background: linear-gradient(to top, rgba(239,68,68,0.9), transparent);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      z-index: 6;
+      opacity: 0;
+      transform: translateY(10px);
+      transition: opacity 0.3s, transform 0.3s;
+      pointer-events: none;
+    }
+    #threat-banner.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+    .banner-icon { font-size: 20px; }
+    .banner-text { font-family: var(--mono); font-size: 13px; letter-spacing: 1px; color: #fff; }
+    .banner-confidence { margin-left: auto; font-family: var(--mono); font-size: 12px; color: rgba(255,255,255,0.7); }
+
+    /* ===== SIDEBAR ===== */
+    .sidebar {
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-panel);
+      overflow: hidden;
+    }
+
+    .sidebar-section {
+      padding: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    .sidebar-section:last-child { border-bottom: none; flex: 1; overflow-y: auto; }
+
+    .section-header {
+      font-family: var(--mono);
+      font-size: 10px;
+      letter-spacing: 2px;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .section-header::after {
+      content: '';
+      flex: 1;
+      height: 1px;
+      background: var(--border);
+    }
+
+    /* ===== METRICS GRID ===== */
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .metric-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      transition: border-color 0.3s;
+    }
+    .metric-card.alert { border-color: var(--threat-red); box-shadow: 0 0 12px rgba(239,68,68,0.2); }
+    .metric-label {
+      font-size: 9px;
+      letter-spacing: 1.5px;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+    .metric-value {
+      font-family: var(--mono);
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--text-primary);
+      transition: color 0.3s;
+    }
+    .metric-value.danger { color: var(--threat-red); }
+    .metric-value.safe   { color: var(--accent-green); }
+    .metric-value.warn   { color: var(--threat-amber); }
+
+    /* ===== THREAT STATUS CARD ===== */
+    #threat-status-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      transition: all 0.4s;
+    }
+    #threat-status-card.status-clear {
+      border-color: var(--accent-green);
+      box-shadow: 0 0 20px rgba(34,197,94,0.08);
+    }
+    #threat-status-card.status-threat {
+      border-color: var(--threat-red);
+      box-shadow: 0 0 24px rgba(239,68,68,0.25);
+      animation: card-pulse 1.2s ease-in-out infinite;
+    }
+    @keyframes card-pulse {
+      0%, 100% { box-shadow: 0 0 24px rgba(239,68,68,0.25); }
+      50%       { box-shadow: 0 0 40px rgba(239,68,68,0.5); }
+    }
+    .threat-status-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+    }
+    .threat-level-badge {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 2px;
+      padding: 3px 10px;
+      border-radius: 4px;
+      text-transform: uppercase;
+      background: rgba(34,197,94,0.1);
+      color: var(--accent-green);
+      border: 1px solid var(--accent-green);
+      transition: all 0.3s;
+    }
+    .threat-level-badge.danger {
+      background: rgba(239,68,68,0.15);
+      color: var(--threat-red);
+      border-color: var(--threat-red);
+    }
+    .threat-type-text {
+      font-family: var(--mono);
+      font-size: 13px;
+      color: var(--text-primary);
+      margin-bottom: 6px;
+      min-height: 20px;
+    }
+    .threat-conf-bar-wrap {
+      background: var(--bg-base);
+      border-radius: 99px;
+      height: 5px;
+      overflow: hidden;
+      margin-bottom: 8px;
+    }
+    #threat-conf-bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--accent-cyan), var(--accent-blue));
+      border-radius: 99px;
+      transition: width 0.4s ease;
+    }
+    #threat-conf-bar.danger {
+      background: linear-gradient(90deg, var(--threat-amber), var(--threat-red));
+    }
+    .threat-conf-label {
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--text-muted);
+      text-align: right;
+    }
+
+    /* LangGraph status */
+    .langgraph-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+    .lg-dot {
+      width: 6px; height: 6px;
+      border-radius: 50%;
+      background: var(--text-dim);
+      flex-shrink: 0;
+    }
+    .lg-dot.active { background: var(--threat-amber); box-shadow: 0 0 8px var(--threat-amber); animation: blink 1s ease-in-out infinite; }
+    .lg-dot.idle   { background: var(--text-dim); }
+    #langgraph-status-text {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    /* ===== SNAPSHOT PANEL ===== */
+    .snapshot-wrap {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      transition: border-color 0.3s;
+    }
+    .snapshot-wrap.has-snapshot { border-color: var(--threat-red); }
+    .snapshot-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 12px;
+      background: rgba(239,68,68,0.05);
+      border-bottom: 1px solid var(--border);
+    }
+    .snapshot-title {
+      font-family: var(--mono);
+      font-size: 10px;
+      letter-spacing: 1px;
+      color: var(--text-muted);
+      text-transform: uppercase;
+    }
+    .snapshot-ts {
+      font-family: var(--mono);
+      font-size: 9px;
+      color: var(--text-dim);
+    }
+    #snapshot-img-wrap {
+      position: relative;
+      min-height: 120px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #000;
+    }
+    #snapshot-img {
+      width: 100%;
+      height: auto;
+      display: none;
+      object-fit: cover;
+    }
+    .snapshot-placeholder {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-dim);
+      letter-spacing: 1px;
+    }
+
+    /* ===== EVENT LOG ===== */
+    #event-log {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    #event-log::-webkit-scrollbar { width: 4px; }
+    #event-log::-webkit-scrollbar-track { background: transparent; }
+    #event-log::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+
+    .log-entry {
+      display: flex;
+      gap: 8px;
+      align-items: flex-start;
+      font-family: var(--mono);
+      font-size: 10px;
+      line-height: 1.5;
+      padding: 6px 8px;
+      border-radius: 5px;
+      background: var(--bg-card);
+      border-left: 2px solid var(--border);
+      animation: log-in 0.2s ease;
+    }
+    .log-entry.info    { border-left-color: var(--accent-blue); }
+    .log-entry.threat  { border-left-color: var(--threat-red); background: rgba(239,68,68,0.05); }
+    .log-entry.clear   { border-left-color: var(--accent-green); }
+    .log-entry.system  { border-left-color: var(--accent-cyan); }
+    @keyframes log-in {
+      from { opacity: 0; transform: translateX(-4px); }
+      to   { opacity: 1; transform: translateX(0); }
+    }
+    .log-time  { color: var(--text-dim); flex-shrink: 0; }
+    .log-msg   { color: var(--text-muted); }
+    .log-entry.threat .log-msg { color: #fca5a5; }
+    .log-entry.system .log-msg { color: #67e8f9; }
+
+    /* ===== SCROLLBAR (global) ===== */
+    .sidebar-section:last-child::-webkit-scrollbar { width: 4px; }
+    .sidebar-section:last-child::-webkit-scrollbar-track { background: transparent; }
+    .sidebar-section:last-child::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+
+    /* ===== NOISE OVERLAY ===== */
+    .noise {
+      position: fixed;
+      inset: 0;
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.03'/%3E%3C/svg%3E");
+      pointer-events: none;
+      z-index: 100;
+      opacity: 0.4;
+    }
+  </style>
+</head>
+<body>
+  <div class="noise"></div>
+
+  <div class="shell">
+    <!-- ===== TOP BAR ===== -->
+    <header class="topbar">
+      <div class="topbar-brand">
+        <div class="topbar-logo">⚔</div>
+        <div>
+          <div class="topbar-title">SENTINEL&#8209;X</div>
+          <div class="topbar-subtitle">ForgeX Threat Intelligence Platform</div>
+        </div>
+      </div>
+      <div class="topbar-meta">
+        <span id="clock"></span>
+        <div id="socket-status" class="status-pill" title="Socket.IO connection to localhost:8000">
+          <span class="dot"></span>
+          <span id="socket-label">CONNECTING</span>
+        </div>
+        <div id="threat-pill" class="status-pill" style="display:none;">
+          <span class="dot"></span>
+          <span>THREAT ACTIVE</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- ===== VIDEO PANEL ===== -->
+    <main class="video-panel" id="video-panel">
+      <!-- MJPEG stream — exactly what the browser img tag is built for -->
+      <img id="video-feed" src="http://localhost:8000/video_feed" alt="Live camera feed CAM_01" />
+
+      <!-- Canvas is driven by JS — exact same dimensions, scaled bboxes -->
+      <canvas id="bbox-canvas"></canvas>
+
+      <div class="scanlines"></div>
+      <div class="cam-label" id="node-label">CAM_01 · LIVE</div>
+      <div class="rec-indicator"><div class="rec-dot"></div> REC</div>
+
+      <!-- Threat banner overlaid at bottom of video -->
+      <div id="threat-banner">
+        <span class="banner-icon">⚠️</span>
+        <span class="banner-text" id="banner-threat-type">Threat Detected</span>
+        <span class="banner-confidence" id="banner-conf"></span>
+      </div>
+    </main>
+
+    <!-- ===== SIDEBAR ===== -->
+    <aside class="sidebar">
+
+      <!-- METRICS -->
+      <div class="sidebar-section">
+        <div class="section-header">System Telemetry</div>
+        <div class="metrics-grid">
+          <div class="metric-card" id="metric-threats">
+            <div class="metric-label">Threats / Session</div>
+            <div class="metric-value" id="threat-count">0</div>
+          </div>
+          <div class="metric-card" id="metric-fps">
+            <div class="metric-label">Frame Rate</div>
+            <div class="metric-value">5 <span style="font-size:11px;color:var(--text-muted)">FPS</span></div>
+          </div>
+          <div class="metric-card" id="metric-node">
+            <div class="metric-label">Node ID</div>
+            <div class="metric-value" id="node-id-val" style="font-size:14px;">—</div>
+          </div>
+          <div class="metric-card" id="metric-ts">
+            <div class="metric-label">Last Event</div>
+            <div class="metric-value" id="last-ts" style="font-size:11px;">—</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- THREAT ANALYSIS -->
+      <div class="sidebar-section">
+        <div class="section-header">Threat Analysis</div>
+        <div id="threat-status-card" class="status-clear">
+          <div class="threat-status-header">
+            <span style="font-family:var(--mono);font-size:11px;color:var(--text-muted);">STATUS</span>
+            <span class="threat-level-badge" id="threat-badge">CLEAR</span>
+          </div>
+          <div class="threat-type-text" id="threat-type-display">No threats detected</div>
+          <div class="threat-conf-bar-wrap">
+            <div id="threat-conf-bar"></div>
+          </div>
+          <div class="threat-conf-label" id="threat-conf-label">Confidence: —</div>
+          <div class="langgraph-row">
+            <div class="lg-dot idle" id="lg-dot"></div>
+            <span id="langgraph-status-text">LangGraph: Idle</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- EVIDENCE SNAPSHOT -->
+      <div class="sidebar-section">
+        <div class="section-header">Evidence Capture</div>
+        <div class="snapshot-wrap" id="snapshot-wrap">
+          <div class="snapshot-header">
+            <span class="snapshot-title">Threat Snapshot</span>
+            <span class="snapshot-ts" id="snapshot-ts">—</span>
+          </div>
+          <div id="snapshot-img-wrap">
+            <img id="snapshot-img" src="" alt="Threat evidence snapshot" />
+            <div class="snapshot-placeholder" id="snap-placeholder">NO CAPTURE</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- EVENT LOG -->
+      <div class="sidebar-section" style="flex:1;overflow:hidden;display:flex;flex-direction:column;">
+        <div class="section-header">Event Log</div>
+        <div id="event-log"></div>
+      </div>
+
+    </aside>
+  </div>
+
+  <script>
+    // =========================================================
+    // CONSTANTS
+    // =========================================================
+    const BACKEND_URL    = 'http://localhost:8000';
+    // The demo video is 720p. YOLO runs on the raw frame so bboxes
+    // are in native pixel space. We need these to scale correctly.
+    const VIDEO_NATIVE_W = 1280;
+    const VIDEO_NATIVE_H = 720;
+
+    // Max log entries to keep in the DOM
+    const MAX_LOG_ENTRIES = 80;
+
+    // =========================================================
+    // DOM REFS
+    // =========================================================
+    const videoFeedEl        = document.getElementById('video-feed');
+    const bboxCanvas         = document.getElementById('bbox-canvas');
+    const ctx                = bboxCanvas.getContext('2d');
+    const socketStatusEl     = document.getElementById('socket-status');
+    const socketLabelEl      = document.getElementById('socket-label');
+    const threatPillEl       = document.getElementById('threat-pill');
+    const threatCountEl      = document.getElementById('threat-count');
+    const nodeIdEl           = document.getElementById('node-id-val');
+    const lastTsEl           = document.getElementById('last-ts');
+    const threatStatusCard   = document.getElementById('threat-status-card');
+    const threatBadgeEl      = document.getElementById('threat-badge');
+    const threatTypeDisplay  = document.getElementById('threat-type-display');
+    const threatConfBar      = document.getElementById('threat-conf-bar');
+    const threatConfLabel    = document.getElementById('threat-conf-label');
+    const lgDotEl            = document.getElementById('lg-dot');
+    const lgStatusEl         = document.getElementById('langgraph-status-text');
+    const snapshotWrap       = document.getElementById('snapshot-wrap');
+    const snapshotImg        = document.getElementById('snapshot-img');
+    const snapshotTs         = document.getElementById('snapshot-ts');
+    const snapPlaceholder    = document.getElementById('snap-placeholder');
+    const threatBanner       = document.getElementById('threat-banner');
+    const bannerThreatType   = document.getElementById('banner-threat-type');
+    const bannerConf         = document.getElementById('banner-conf');
+    const nodeLabel          = document.getElementById('node-label');
+    const eventLog           = document.getElementById('event-log');
+    const clockEl            = document.getElementById('clock');
+    const videoPanelEl       = document.getElementById('video-panel');
+    const metricThreats      = document.getElementById('metric-threats');
+
+    // =========================================================
+    // CLOCK
+    // =========================================================
+    function updateClock() {
+      const now = new Date();
+      clockEl.textContent = now.toLocaleTimeString('en-IN', { hour12: false }) +
+        ' IST ' + now.toLocaleDateString('en-GB');
+    }
+    updateClock();
+    setInterval(updateClock, 1000);
+
+    // =========================================================
+    // LOGGING
+    // =========================================================
+    function addLog(msg, type = 'info') {
+      const entry = document.createElement('div');
+      entry.className = `log-entry ${type}`;
+      const now = new Date().toLocaleTimeString('en-IN', { hour12: false });
+      entry.innerHTML = `<span class="log-time">${now}</span><span class="log-msg">${msg}</span>`;
+      eventLog.prepend(entry);
+      // Trim old entries
+      while (eventLog.children.length > MAX_LOG_ENTRIES) {
+        eventLog.removeChild(eventLog.lastChild);
+      }
+    }
+
+    // =========================================================
+    // BBOX CANVAS SCALING
+    //
+    // The video element uses object-fit:contain, so the actual
+    // rendered image may have letterboxing. We must account for
+    // the offset to align the canvas overlay precisely.
+    // =========================================================
+    function getVideoRenderRect() {
+      const vw = videoPanelEl.clientWidth;
+      const vh = videoPanelEl.clientHeight;
+
+      const nativeRatio = VIDEO_NATIVE_W / VIDEO_NATIVE_H;
+      const panelRatio  = vw / vh;
+
+      let renderW, renderH, offsetX, offsetY;
+
+      if (panelRatio > nativeRatio) {
+        // Panel is wider → letterbox on sides
+        renderH = vh;
+        renderW = vh * nativeRatio;
+        offsetX = (vw - renderW) / 2;
+        offsetY = 0;
+      } else {
+        // Panel is taller → letterbox top/bottom
+        renderW = vw;
+        renderH = vw / nativeRatio;
+        offsetX = 0;
+        offsetY = (vh - renderH) / 2;
+      }
+
+      return { renderW, renderH, offsetX, offsetY };
+    }
+
+    function resizeCanvas() {
+      bboxCanvas.width  = videoPanelEl.clientWidth;
+      bboxCanvas.height = videoPanelEl.clientHeight;
+    }
+
+    window.addEventListener('resize', () => {
+      resizeCanvas();
+      clearBboxCanvas();
+    });
+    resizeCanvas();
+
+    function clearBboxCanvas() {
+      ctx.clearRect(0, 0, bboxCanvas.width, bboxCanvas.height);
+    }
+
+    // =========================================================
+    // DRAW BOUNDING BOXES
+    // payload.detections = [{ threat_type, confidence, bbox:[x1,y1,x2,y2] }, ...]
+    // bbox coords are in VIDEO_NATIVE_W × VIDEO_NATIVE_H space
+    // =========================================================
+    function drawBoundingBoxes(detections) {
+      clearBboxCanvas();
+      if (!detections || detections.length === 0) return;
+
+      const { renderW, renderH, offsetX, offsetY } = getVideoRenderRect();
+      const scaleX = renderW / VIDEO_NATIVE_W;
+      const scaleY = renderH / VIDEO_NATIVE_H;
+
+      detections.forEach(det => {
+        const [x1, y1, x2, y2] = det.bbox;
+        const conf   = det.confidence;
+        const label  = det.threat_type || 'Unknown';
+
+        // Scale to canvas coords
+        const rx = offsetX + x1 * scaleX;
+        const ry = offsetY + y1 * scaleY;
+        const rw = (x2 - x1) * scaleX;
+        const rh = (y2 - y1) * scaleY;
+
+        // --- glowing outer rect ---
+        ctx.save();
+        ctx.shadowColor = '#ef4444';
+        ctx.shadowBlur  = 18;
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth   = 2.5;
+        ctx.strokeRect(rx, ry, rw, rh);
+        ctx.restore();
+
+        // --- corner ticks (tactical HUD feel) ---
+        const tk = Math.min(rw, rh) * 0.18; // tick length
+        ctx.save();
+        ctx.strokeStyle = '#fca5a5';
+        ctx.lineWidth   = 3;
+        ctx.lineCap     = 'round';
+        // top-left
+        ctx.beginPath(); ctx.moveTo(rx + tk, ry); ctx.lineTo(rx, ry); ctx.lineTo(rx, ry + tk); ctx.stroke();
+        // top-right
+        ctx.beginPath(); ctx.moveTo(rx + rw - tk, ry); ctx.lineTo(rx + rw, ry); ctx.lineTo(rx + rw, ry + tk); ctx.stroke();
+        // bottom-left
+        ctx.beginPath(); ctx.moveTo(rx, ry + rh - tk); ctx.lineTo(rx, ry + rh); ctx.lineTo(rx + tk, ry + rh); ctx.stroke();
+        // bottom-right
+        ctx.beginPath(); ctx.moveTo(rx + rw - tk, ry + rh); ctx.lineTo(rx + rw, ry + rh); ctx.lineTo(rx + rw, ry + rh - tk); ctx.stroke();
+        ctx.restore();
+
+        // --- label chip ---
+        const chipText  = `${label}  ${(conf * 100).toFixed(0)}%`;
+        const fontPx    = Math.max(10, Math.min(14, rh * 0.07));
+        ctx.font        = `bold ${fontPx}px 'Share Tech Mono', monospace`;
+        const textW     = ctx.measureText(chipText).width;
+        const chipH     = fontPx + 8;
+        const chipY     = ry > chipH + 2 ? ry - chipH - 2 : ry + 2;
+
+        // Background
+        ctx.save();
+        ctx.fillStyle   = 'rgba(239,68,68,0.85)';
+        ctx.beginPath();
+        ctx.roundRect(rx, chipY, textW + 14, chipH, 3);
+        ctx.fill();
+        ctx.restore();
+
+        // Text
+        ctx.save();
+        ctx.fillStyle  = '#fff';
+        ctx.font       = `bold ${fontPx}px 'Share Tech Mono', monospace`;
+        ctx.fillText(chipText, rx + 7, chipY + chipH - 5);
+        ctx.restore();
+      });
+    }
+
+    // =========================================================
+    // SESSION STATE
+    // =========================================================
+    let threatCount       = 0;
+    let lastThreatActive  = false;
+    let clearDebounce     = null;
+
+    function setThreatMode(payload) {
+      const det = payload.detections && payload.detections[0];
+
+      // --- Bboxes ---
+      drawBoundingBoxes(payload.detections);
+
+      // --- Body / topbar ---
+      document.body.classList.add('threat-active');
+      threatPillEl.style.display = 'flex';
+      socketStatusEl.classList.remove('connected');
+      socketStatusEl.classList.add('threat');
+
+      // --- Threat count ---
+      if (!lastThreatActive) {
+        threatCount++;
+        threatCountEl.textContent = threatCount;
+        threatCountEl.classList.add('danger');
+        metricThreats.classList.add('alert');
+      }
+
+      // --- Sidebar card ---
+      threatStatusCard.className = 'status-threat';
+      threatBadgeEl.className    = 'threat-level-badge danger';
+      threatBadgeEl.textContent  = 'ALERT';
+
+      if (det) {
+        threatTypeDisplay.textContent = det.threat_type;
+        const confPct = (det.confidence * 100).toFixed(1);
+        threatConfBar.style.width = confPct + '%';
+        threatConfBar.classList.add('danger');
+        threatConfLabel.textContent = `Confidence: ${confPct}%`;
+        bannerThreatType.textContent = det.threat_type;
+        bannerConf.textContent       = `${confPct}% conf.`;
+      }
+
+      // --- LangGraph ---
+      lgDotEl.className   = 'lg-dot active';
+      lgStatusEl.textContent = `LangGraph: ${payload.langgraph_status || 'Active'}`;
+
+      // --- Snapshot ---
+      if (payload.snapshot_url) {
+        const url = BACKEND_URL + payload.snapshot_url;
+        snapshotImg.src      = url;
+        snapshotImg.style.display = 'block';
+        snapPlaceholder.style.display = 'none';
+        snapshotWrap.classList.add('has-snapshot');
+        const ts = new Date(payload.timestamp * 1000);
+        snapshotTs.textContent = ts.toLocaleTimeString('en-IN', { hour12: false });
+      }
+
+      // --- Video banner ---
+      threatBanner.classList.add('visible');
+
+      // --- Node / timestamp ---
+      nodeLabel.textContent    = `${payload.node_id} · ALERT`;
+      nodeIdEl.textContent     = payload.node_id;
+      const tsDate = new Date(payload.timestamp * 1000);
+      lastTsEl.textContent     = tsDate.toLocaleTimeString('en-IN', { hour12: false });
+
+      if (!lastThreatActive) addLog(`⚠ THREAT: ${det ? det.threat_type : 'Unknown'} @ ${(det ? (det.confidence*100).toFixed(0) : '?')}%`, 'threat');
+
+      lastThreatActive = true;
+    }
+
+    function clearThreatMode() {
+      document.body.classList.remove('threat-active');
+      threatPillEl.style.display = 'none';
+      socketStatusEl.classList.remove('threat');
+      socketStatusEl.classList.add('connected');
+
+      clearBboxCanvas();
+      threatBanner.classList.remove('visible');
+
+      threatStatusCard.className = 'status-clear';
+      threatBadgeEl.className    = 'threat-level-badge';
+      threatBadgeEl.textContent  = 'CLEAR';
+      threatTypeDisplay.textContent = 'No threats detected';
+      threatConfBar.style.width  = '0%';
+      threatConfBar.classList.remove('danger');
+      threatConfLabel.textContent = 'Confidence: —';
+
+      lgDotEl.className = 'lg-dot idle';
+      lgStatusEl.textContent = 'LangGraph: Idle';
+      nodeLabel.textContent  = 'CAM_01 · LIVE';
+
+      if (lastThreatActive) addLog('✓ Scene clear — threat resolved', 'clear');
+      lastThreatActive = false;
+    }
+
+    // =========================================================
+    // SOCKET.IO CONNECTION
+    //
+    // Key settings that prevent CORS / transport failures:
+    //   - transports: ['websocket', 'polling'] — try WS first, fall back to polling
+    //   - withCredentials: false — backend uses allow_origins='*', credentials not needed
+    //   - reconnection: true — keep retrying on drop
+    // =========================================================
+    addLog('Initializing Socket.IO client...', 'system');
+
+    const socket = io(BACKEND_URL, {
+      transports:      ['websocket', 'polling'],
+      withCredentials: false,
+      reconnectionDelay:        1000,
+      reconnectionDelayMax:     5000,
+      reconnectionAttempts:     Infinity,
+    });
+
+    socket.on('connect', () => {
+      console.log('[SOCKET] Connected. SID:', socket.id);
+      socketStatusEl.classList.add('connected');
+      socketStatusEl.classList.remove('threat');
+      socketLabelEl.textContent = 'LIVE';
+      addLog(`Socket connected → ${socket.id}`, 'system');
+    });
+
+    socket.on('connect_error', (err) => {
+      console.error('[SOCKET] Connection error:', err.message);
+      socketStatusEl.classList.remove('connected', 'threat');
+      socketLabelEl.textContent = 'ERROR';
+      addLog(`Connection error: ${err.message}`, 'info');
+    });
+
+    socket.on('disconnect', (reason) => {
+      console.warn('[SOCKET] Disconnected:', reason);
+      socketStatusEl.classList.remove('connected', 'threat');
+      socketLabelEl.textContent = 'RECONNECTING';
+      clearThreatMode();
+      addLog(`Disconnected: ${reason}`, 'info');
+    });
+
+    // =========================================================
+    // YOLO DATA HANDLER — the core logic
+    //
+    // Payload contract (immutable):
+    // {
+    //   timestamp: 1775669139.12,
+    //   node_id: "CAM_01",
+    //   threat_active: true,
+    //   snapshot_url: "/assets/snapshots/threat_XXXX.jpg",
+    //   detections: [{ threat_type, confidence, bbox:[x1,y1,x2,y2] }],
+    //   langgraph_status: "Evaluating..."
+    // }
+    // =========================================================
+    socket.on('yolo_data', (payload) => {
+      console.debug('[YOLO]', payload);
+
+      // Debounce the clear — backend emits every 0.2s, give it a brief
+      // window before deciding the scene is clear.
+      if (clearDebounce) {
+        clearTimeout(clearDebounce);
+        clearDebounce = null;
+      }
+
+      if (payload.threat_active) {
+        setThreatMode(payload);
+      } else {
+        // Delay clearing to avoid flicker between threat frames
+        clearDebounce = setTimeout(clearThreatMode, 800);
+      }
+    });
+
+    // =========================================================
+    // VIDEO FEED ERROR HANDLING
+    // =========================================================
+    videoFeedEl.addEventListener('error', () => {
+      addLog('Video feed disconnected. Retrying...', 'info');
+      setTimeout(() => {
+        videoFeedEl.src = BACKEND_URL + '/video_feed?' + Date.now();
+      }, 2000);
+    });
+
+    addLog('Dashboard initialized. Waiting for YOLO stream...', 'system');
+  </script>
+</body>
+</html>

@@ -37,7 +37,7 @@ socket_app = socketio.ASGIApp(sio, app)
 # If you are using Path A (Scissors/Knife): Keep "models/yolov8n.pt"
 # If you are using Path B (Roboflow Guns): Change to "models/threat_weapons.pt"
 # =====================================================================
-detector = ThreatDetector(model_path="models/yolov8n.pt", confidence_threshold=0.60)
+detector = ThreatDetector(model_path="models/yolov8n.pt", confidence_threshold=0.10)
 
 # Global state
 latest_payload = None
@@ -85,30 +85,29 @@ async def generate_video_stream():
         current_time = time.time()
 
         if threat_detected:
-            snapshot_url = None
+            current_time = time.time()
             
-            # COOLDOWN LOGIC: Only save a picture if 5 seconds have passed
-            if current_time - last_snapshot_time > 5.0:
+            # THE MASTER COOLDOWN: Now set to 30 seconds to stop API spam
+            if current_time - last_snapshot_time > 30.0:
                 snapshot_filename = f"assets/snapshots/threat_{int(current_time)}.jpg"
                 cv2.imwrite(snapshot_filename, annotated_frame)
-                print(f"[EVIDENCE] Snapshot saved: {snapshot_filename}")
-                last_snapshot_time = current_time
+                print(f"\n[EVIDENCE] Snapshot saved: {snapshot_filename}")
+                
                 snapshot_url = f"/{snapshot_filename}"
-            
-            latest_payload = {
-                "timestamp": current_time,
-                "node_id": "CAM_01",
-                "threat_active": True,
-                "snapshot_url": snapshot_url, 
-                "detections": payload_data,
-                "langgraph_status": "Evaluating..." 
-            }
-            
-            # THE SWARM IS NOW ACTIVE. It will evaluate the threat and call Twilio if necessary.
-            process_alert(latest_payload) 
-            
+                last_snapshot_time = current_time
+                
+                # CREATE PAYLOAD AND TRIGGER SWARM ONLY ONCE PER 30 SECONDS
+                latest_payload = {
+                    "timestamp": current_time,
+                    "node_id": "CAM_01",
+                    "threat_active": True,
+                    "snapshot_url": snapshot_url, 
+                    "detections": payload_data,
+                    "langgraph_status": "Evaluating..." 
+                }
+                process_alert(latest_payload)
         else:
-            latest_payload = None # Clear ghost data
+            latest_payload = None
 
         # Convert the annotated frame to JPEG for the web stream
         _, buffer = cv2.imencode('.jpg', annotated_frame)

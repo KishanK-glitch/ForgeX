@@ -32,6 +32,8 @@ def analyze_threat_level(state: AgentState):
     }
 
 # 3. NODE: The Mouth (Teammate's Twilio Logic)
+# 3. NODE: The Mouth (Teammate's Twilio Logic)
+# 3. NODE: The Mouth (Teammate's Twilio Logic)
 def trigger_alerts(state: AgentState):
     if not state["requires_dispatch"]:
         return {"status_message": "Standby mode. No alert sent."}
@@ -39,13 +41,19 @@ def trigger_alerts(state: AgentState):
     print(f"[SWARM] Code Red! Severity Score: {state['severity_score']}")
     
     try:
-        # --- THIS IS THE INTEGRATION POINT ---
-        # from triage.alert_gateway import call_security
-        # call_security()
+        # 1. Import the gateway functions
+        from triage.alert_gateway import send_sms_alert, trigger_emergency_call
         
-        print("[MOCK] Twilio Call Logic would execute here.") 
-        # -------------------------------------
-        return {"status_message": "Dispatch successful."}
+        # 2. Define the threat payload to speak/text
+        # We extract the specific weapon the vision model saw
+        weapon_type = state["detections"][0]["threat_type"] if state["detections"] else "an armed individual"
+        alert_message = f"Code Red. Sentinel X has detected {weapon_type} on camera one. Immediate response required."
+        
+        # 3. Fire the weapons
+        send_sms_alert(alert_message)
+        trigger_emergency_call(alert_message)
+        
+        return {"status_message": "Dispatch successful. Calls and SMS fired."}
     except Exception as e:
         return {"status_message": f"Dispatch Error: {str(e)}"}
 
