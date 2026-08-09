@@ -20,3 +20,29 @@ An intelligent computer vision pipeline designed to ingest live RTSP camera stre
 ```bash
 git clone [https://github.com/KishanK-glitch/ForgeX.git](https://github.com/KishanK-glitch/ForgeX.git)
 cd ForgeX
+2. Create a Virtual Environment
+Bash
+python -m venv venv
+source venv/bin/activate  # On Windows use: venv\Scripts\activate
+3. Install Dependencies
+Bash
+pip install -r requirements.txt
+4. Model Weights
+Note: Due to GitHub file size limits, the model weights are not included in this repository.
+
+Download the pre-trained weights from [Insert Link to your Google Drive / HuggingFace / Model Source].
+
+Place the .weights and .cfg (or .onnx) files in the /models directory.
+
+🖥️ Usage
+Run the main detection script, passing your RTSP stream URL or a local video file as an argument.
+
+Bash
+# Run with a live CCTV RTSP stream
+python main.py --source "rtsp://username:password@camera_ip:port/stream"
+
+# Run with a local test video
+python main.py --source "data/test_footage.mp4"
+
+⚠️ Challenges & Optimizations
+Frame Dropping: Processing every single frame of a 30fps 1080p stream causes severe pipeline lag. Optimized the system to process every nth frame while maintaining visual tracking to ensure real-time performance without hardware bottlenecking.
